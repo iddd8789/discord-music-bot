@@ -1,8 +1,8 @@
-import json, os, subprocess, threading, runpy
+import asyncio, importlib.util, json, os, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-STATE = {"ffmpeg": None, "ytdlp_version": None, "yt": None, "token_present": False}
+STATE = {"ffmpeg": None, "ytdlp_version": None, "yt": None, "token_present": False, "voice": None}
 
 def run(cmd, timeout=60):
     try:
@@ -23,52 +23,81 @@ def yt_test(q="test"):
     except Exception as ex:
         return {"ok": False, "error": str(ex)[:900]}
 
-
 def udp_test():
-    import socket, struct, os as _os
+    import socket, struct
     res = {}
     for host, port in (("stun.l.google.com", 19302), ("discord.com", 443)):
         try:
             if port == 443:
-                s = socket.create_connection((host, port), timeout=8)
-                s.close()
-                res["tcp_%s_%s" % (host, port)] = "ok"
-                continue
-            tid = _os.urandom(12)
+                s = socket.create_connection((host, port), timeout=8); s.close()
+                res["tcp_%s_%s" % (host, port)] = "ok"; continue
+            tid = os.urandom(12)
             req = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + tid
-            sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sk.settimeout(8)
+            sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sk.settimeout(8)
             sk.sendto(req, (host, port))
             data, _ = sk.recvfrom(2048)
-            res["udp_%s_%s" % (host, port)] = "ok %d bytes" % len(data)
-            sk.close()
+            res["udp_%s_%s" % (host, port)] = "ok %d bytes" % len(data); sk.close()
         except Exception as e:
             res["%s_%s" % (host, port)] = "ERR %s" % e
     return res
 
+def voice_test():
+    import discord
+    mod = sys.modules.get("music_bot")
+    if mod is None or not hasattr(mod, "bot"):
+        return {"ok": False, "error": "bot module not loaded"}
+    bot = mod.bot
+    if not bot.guilds:
+        return {"ok": False, "error": "bot is in no guilds"}
+    guild = bot.guilds[0]
+    if not guild.voice_channels:
+        return {"ok": False, "error": "no voice channels in %s" % guild.name}
+    ch = guild.voice_channels[0]
 
-CLIENTS = ["default", "web_safari", "android", "ios", "tv", "mweb", "web_embedded"]
-
-def yt_try(q="test"):
-    import yt_dlp
-    out = {}
-    for c in CLIENTS:
-        opts = {"format": "bestaudio/best", "noplaylist": True, "quiet": True, "no_warnings": True}
-        if c != "default":
-            opts["extractor_args"] = {"youtube": {"player_client": [c]}}
+    async def _go():
+        t0 = asyncio.get_event_loop().time()
+        vc = await ch.connect(timeout=25, self_deaf=True)
+        connected = round(asyncio.get_event_loop().time() - t0, 1)
+        played = False
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info("ytsearch1:%s" % q, download=False)
-                e = info["entries"][0]
-                out[c] = {"ok": True, "title": e.get("title"), "has_url": bool(e.get("url"))}
-        except Exception as ex:
-            out[c] = {"ok": False, "error": str(ex)[:160]}
-    STATE["yttry"] = out
+            if not os.path.exists("tone.wav"):
+                run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                     "-ac", "2", "-ar", "48000", "tone.wav"])
+            src = discord.FFmpegPCMAudio("tone.wav")
+            vc.play(src)
+            await asyncio.sleep(3.5)
+            played = True
+        finally:
+            try:
+                vc.stop()
+            except Exception:
+                pass
+            try:
+                await vc.disconnect()
+            except Exception:
+                pass
+        return {"ok": True, "guild": guild.name, "channel": ch.name,
+                "connect_seconds": connected, "played_tone": played}
 
-def preflight():
-    STATE["ffmpeg"] = (run(["ffmpeg", "-version"]).splitlines() or ["missing"])[0]
-    STATE["yt"] = yt_test()
-    STATE["net"] = udp_test()
+    fut = asyncio.run_coroutine_threadsafe(_go(), bot.loop)
+    try:
+        return fut.result(timeout=60)
+    except Exception as ex:
+        return {"ok": False, "error": str(ex)[:500]}
+
+def start_bot():
+    token = os.environ.get("DISCORD_TOKEN", "").strip()
+    STATE["token_present"] = bool(token)
+    if not token:
+        print("no DISCORD_TOKEN set; serving diagnostics only", flush=True)
+        return
+    with open("token.txt", "w", encoding="utf-8") as f:
+        f.write(token)
+    print("starting music_bot.py", flush=True)
+    spec = importlib.util.spec_from_file_location("music_bot", "music_bot.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["music_bot"] = mod
+    spec.loader.exec_module(mod)
 
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
@@ -82,36 +111,32 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/diag":
             return self._send(200, STATE)
-        if u.path == "/yttry":
-            if STATE.get("yttry") is None:
-                STATE["yttry"] = {"status": "running"}
-                threading.Thread(target=yt_try, daemon=True).start()
-            return self._send(200, STATE["yttry"])
         if u.path == "/net":
             return self._send(200, udp_test())
-        if u.path == "/yt":
-            q = (parse_qs(u.query).get("q") or ["test"])[0]
-            return self._send(200, yt_test(q))
+        if u.path == "/voicetest":
+            def work():
+                try:
+                    STATE["voice"] = voice_test()
+                except Exception as ex:
+                    STATE["voice"] = {"ok": False, "error": str(ex)[:500]}
+            if STATE["voice"] is None:
+                STATE["voice"] = {"status": "running"}
+                threading.Thread(target=work, daemon=True).start()
+            return self._send(200, STATE["voice"])
         return self._send(200, {"ok": True})
     def log_message(self, *a):
         pass
 
 def main():
-    token = os.environ.get("DISCORD_TOKEN", "").strip()
-    STATE["token_present"] = bool(token)
-    if token:
-        with open("token.txt", "w", encoding="utf-8") as f:
-            f.write(token)
     port = int(os.environ.get("PORT", "10000"))
     srv = ThreadingHTTPServer(("0.0.0.0", port), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def preflight():
+        STATE["ffmpeg"] = (run(["ffmpeg", "-version"]).splitlines() or ["missing"])[0]
+        STATE["yt"] = yt_test()
     threading.Thread(target=preflight, daemon=True).start()
-    if not token:
-        print("no DISCORD_TOKEN set; serving diagnostics only", flush=True)
-        threading.Event().wait()
-        return
-    print("starting music_bot.py", flush=True)
-    runpy.run_path("music_bot.py", run_name="__main__")
+    start_bot()
 
 if __name__ == "__main__":
     main()
