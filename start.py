@@ -46,6 +46,25 @@ def udp_test():
             res["%s_%s" % (host, port)] = "ERR %s" % e
     return res
 
+
+CLIENTS = ["default", "web_safari", "android", "ios", "tv", "mweb", "web_embedded"]
+
+def yt_try(q="test"):
+    import yt_dlp
+    out = {}
+    for c in CLIENTS:
+        opts = {"format": "bestaudio/best", "noplaylist": True, "quiet": True, "no_warnings": True}
+        if c != "default":
+            opts["extractor_args"] = {"youtube": {"player_client": [c]}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info("ytsearch1:%s" % q, download=False)
+                e = info["entries"][0]
+                out[c] = {"ok": True, "title": e.get("title"), "has_url": bool(e.get("url"))}
+        except Exception as ex:
+            out[c] = {"ok": False, "error": str(ex)[:160]}
+    STATE["yttry"] = out
+
 def preflight():
     STATE["ffmpeg"] = (run(["ffmpeg", "-version"]).splitlines() or ["missing"])[0]
     STATE["yt"] = yt_test()
@@ -63,6 +82,11 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/diag":
             return self._send(200, STATE)
+        if u.path == "/yttry":
+            if STATE.get("yttry") is None:
+                STATE["yttry"] = {"status": "running"}
+                threading.Thread(target=yt_try, daemon=True).start()
+            return self._send(200, STATE["yttry"])
         if u.path == "/net":
             return self._send(200, udp_test())
         if u.path == "/yt":
