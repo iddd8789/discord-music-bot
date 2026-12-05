@@ -2,6 +2,43 @@ import asyncio, importlib.util, json, os, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import collections, logging, time as _time
+LOGS = collections.deque(maxlen=400)
+AUD = {"reads": 0, "bytes": 0, "peak": 0, "last_read": None, "plays": [], "errors": []}
+
+class _RB(logging.Handler):
+    def emit(self, r):
+        try:
+            LOGS.append("%s %s %s" % (_time.strftime("%H:%M:%S"), r.name, r.getMessage()[:300]))
+        except Exception:
+            pass
+
+def install_probes():
+    import discord, array
+    lg = logging.getLogger("discord")
+    lg.setLevel(logging.DEBUG)
+    lg.addHandler(_RB())
+    orig_read = discord.FFmpegPCMAudio.read
+    def read(self):
+        d = orig_read(self)
+        AUD["reads"] += 1
+        AUD["bytes"] += len(d)
+        AUD["last_read"] = _time.strftime("%H:%M:%S")
+        if d:
+            a = array.array("h"); a.frombytes(d[: len(d) // 2 * 2])
+            p = max((abs(x) for x in a), default=0)
+            AUD["peak"] = max(AUD["peak"], p)
+        return d
+    discord.FFmpegPCMAudio.read = read
+    orig_play = discord.VoiceClient.play
+    def play(self, source, *, after=None, **kw):
+        AUD["plays"].append("%s ch=%s" % (_time.strftime("%H:%M:%S"), getattr(self.channel, "name", "?")))
+        def _after(e):
+            AUD["errors"].append("%s after err=%r" % (_time.strftime("%H:%M:%S"), e))
+            if after: after(e)
+        return orig_play(self, source, after=_after, **kw)
+    discord.VoiceClient.play = play
+
 STATE = {"ffmpeg": None, "ytdlp_version": None, "yt": None, "token_present": False, "voice": None}
 
 def run(cmd, timeout=60):
@@ -112,6 +149,7 @@ def start_bot():
         return
     with open("token.txt", "w", encoding="utf-8") as f:
         f.write(token)
+    install_probes()
     print("starting music_bot.py", flush=True)
     spec = importlib.util.spec_from_file_location("music_bot", "music_bot.py")
     mod = importlib.util.module_from_spec(spec)
@@ -133,6 +171,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/srctest":
             q = (parse_qs(u.query).get("q") or ["test"])[0]
             return self._send(200, src_test(q))
+        if u.path == "/logs":
+            return self._send(200, {"aud": AUD, "logs": list(LOGS)[-150:]})
         if u.path == "/net":
             return self._send(200, udp_test())
         if u.path == "/voicetest":
