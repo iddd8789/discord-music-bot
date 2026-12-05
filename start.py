@@ -23,6 +23,21 @@ def yt_test(q="test"):
     except Exception as ex:
         return {"ok": False, "error": str(ex)[:900]}
 
+
+def src_test(q="test"):
+    import yt_dlp
+    out = {}
+    for name, query in (("youtube", "ytsearch1:%s" % q), ("soundcloud", "scsearch1:%s" % q)):
+        try:
+            with yt_dlp.YoutubeDL({"format": "bestaudio/best", "noplaylist": True,
+                                   "quiet": True, "no_warnings": True}) as ydl:
+                info = ydl.extract_info(query, download=False)
+                e = info["entries"][0]
+                out[name] = {"ok": True, "title": e.get("title"), "stream_host": (e.get("url") or "")[:70]}
+        except Exception as ex:
+            out[name] = {"ok": False, "error": str(ex)[:220]}
+    return out
+
 def udp_test():
     import socket, struct
     res = {}
@@ -111,6 +126,9 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/diag":
             return self._send(200, STATE)
+        if u.path == "/srctest":
+            q = (parse_qs(u.query).get("q") or ["test"])[0]
+            return self._send(200, src_test(q))
         if u.path == "/net":
             return self._send(200, udp_test())
         if u.path == "/voicetest":
