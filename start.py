@@ -23,9 +23,33 @@ def yt_test(q="test"):
     except Exception as ex:
         return {"ok": False, "error": str(ex)[:900]}
 
+
+def udp_test():
+    import socket, struct, os as _os
+    res = {}
+    for host, port in (("stun.l.google.com", 19302), ("discord.com", 443)):
+        try:
+            if port == 443:
+                s = socket.create_connection((host, port), timeout=8)
+                s.close()
+                res["tcp_%s_%s" % (host, port)] = "ok"
+                continue
+            tid = _os.urandom(12)
+            req = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + tid
+            sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sk.settimeout(8)
+            sk.sendto(req, (host, port))
+            data, _ = sk.recvfrom(2048)
+            res["udp_%s_%s" % (host, port)] = "ok %d bytes" % len(data)
+            sk.close()
+        except Exception as e:
+            res["%s_%s" % (host, port)] = "ERR %s" % e
+    return res
+
 def preflight():
     STATE["ffmpeg"] = (run(["ffmpeg", "-version"]).splitlines() or ["missing"])[0]
     STATE["yt"] = yt_test()
+    STATE["net"] = udp_test()
 
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
@@ -39,6 +63,8 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/diag":
             return self._send(200, STATE)
+        if u.path == "/net":
+            return self._send(200, udp_test())
         if u.path == "/yt":
             q = (parse_qs(u.query).get("q") or ["test"])[0]
             return self._send(200, yt_test(q))
