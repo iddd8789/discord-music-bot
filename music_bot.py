@@ -48,10 +48,17 @@ bot = MusicBot()
 
 def resolve(query: str):
     """يدوّر على يوتيوب ويرجّع (العنوان، رابط الصوت المباشر)."""
-    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
-        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
-        entry = info["entries"][0]
-        return entry["title"], entry["url"]
+    try:
+        with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+            info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+            entry = info["entries"][0]
+            return entry["title"], entry["url"]
+    except Exception:
+        # يوتيوب بيحظر سيرفرات الاستضافة، فبنجرب ساوند كلاود
+        with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+            info = ydl.extract_info(f"scsearch1:{query}", download=False)
+            entry = info["entries"][0]
+            return entry["title"], entry["url"]
 
 
 def allowed(interaction: discord.Interaction) -> bool:

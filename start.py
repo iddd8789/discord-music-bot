@@ -56,7 +56,7 @@ def udp_test():
             res["%s_%s" % (host, port)] = "ERR %s" % e
     return res
 
-def voice_test():
+def voice_test(q="lofi beats"):
     import discord
     mod = sys.modules.get("music_bot")
     if mod is None or not hasattr(mod, "bot"):
@@ -71,28 +71,32 @@ def voice_test():
 
     async def _go():
         t0 = asyncio.get_event_loop().time()
-        vc = await ch.connect(timeout=25, self_deaf=True)
+        vc = guild.voice_client
+        created = False
+        if vc is None:
+            vc = await ch.connect(timeout=25, self_deaf=True)
+            created = True
         connected = round(asyncio.get_event_loop().time() - t0, 1)
         played = False
+        title = None
         try:
-            if not os.path.exists("tone.wav"):
-                run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
-                     "-ac", "2", "-ar", "48000", "tone.wav"])
-            src = discord.FFmpegPCMAudio("tone.wav")
+            title, url = await asyncio.to_thread(mod.resolve, q)
+            src = discord.FFmpegPCMAudio(url, **mod.FFMPEG_OPTS)
             vc.play(src)
-            await asyncio.sleep(3.5)
+            await asyncio.sleep(10)
             played = True
         finally:
             try:
                 vc.stop()
             except Exception:
                 pass
-            try:
-                await vc.disconnect()
-            except Exception:
-                pass
-        return {"ok": True, "guild": guild.name, "channel": ch.name,
-                "connect_seconds": connected, "played_tone": played}
+            if created:
+                try:
+                    await vc.disconnect()
+                except Exception:
+                    pass
+        return {"ok": True, "guild": guild.name, "channel": ch.name, "query": q,
+                "resolved_title": title, "played": played, "connect_seconds": connected}
 
     fut = asyncio.run_coroutine_threadsafe(_go(), bot.loop)
     try:
@@ -132,9 +136,10 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/net":
             return self._send(200, udp_test())
         if u.path == "/voicetest":
+            qq = (parse_qs(u.query).get("q") or ["lofi beats"])[0]
             def work():
                 try:
-                    STATE["voice"] = voice_test()
+                    STATE["voice"] = voice_test(qq)
                 except Exception as ex:
                     STATE["voice"] = {"ok": False, "error": str(ex)[:500]}
             if STATE["voice"] is None:
